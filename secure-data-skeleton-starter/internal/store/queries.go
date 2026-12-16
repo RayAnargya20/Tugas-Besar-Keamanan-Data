@@ -2,9 +2,12 @@ package store
 
 import (
 	"context"
+	"errors"
 
 	"onprem_release/internal/model"
 	"onprem_release/internal/todo"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // The five queries below are YOURS. Study ListAuditLogs and LatestRelease in store.go
@@ -19,12 +22,33 @@ import (
 // SELECT id, username, password_hash, role FROM users WHERE username = <placeholder>
 // Scan into a model.User. When there is no such user return ErrNotFound (look at pgx.ErrNoRows).
 func (s *Store) GetUserByUsername(ctx context.Context, username string) (*model.User, error) {
-	return nil, todo.ErrNotImplemented
+	var u model.User
+	// nilai masuk lewat placeholder $1, jadi aman dari SQL injection
+	err := s.DB.QueryRow(ctx,
+		`SELECT id, username, password_hash, role FROM users WHERE username = $1`, username).
+		Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
 }
 
 // TASK S2 — find a user by id. Same as S1, but WHERE id = <placeholder>. The AuthN middleware uses it.
 func (s *Store) GetUserByID(ctx context.Context, id int) (*model.User, error) {
-	return nil, todo.ErrNotImplemented
+	var u model.User
+	err := s.DB.QueryRow(ctx,
+		`SELECT id, username, password_hash, role FROM users WHERE id = $1`, id).
+		Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
 }
 
 // TASK S3 — return every raw participant ordered by id (used only to build a release).
