@@ -1,6 +1,6 @@
 package auth
 
-import "onprem_release/internal/todo"
+import "golang.org/x/crypto/bcrypt"
 
 // TASK A2 — password hashing.
 //
@@ -13,9 +13,16 @@ import "onprem_release/internal/todo"
 // Test it with: go test ./internal/auth -run Password -v
 
 func HashPassword(password string) (string, error) {
-	return "", todo.ErrNotImplemented
+	// bcrypt otomatis pakai salt acak, jadi password yang sama hasilnya beda
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return "", err
+	}
+	return string(hash), nil
 }
 
 func CheckPassword(password, hash string) bool {
-	return false
+	// hash yang rusak / password salah -> error, jadi hasilnya false (tidak panic)
+	err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password))
+	return err == nil
 }
