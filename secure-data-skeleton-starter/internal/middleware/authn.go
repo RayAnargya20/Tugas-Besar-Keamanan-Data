@@ -3,8 +3,11 @@ package middleware
 
 import (
 	"net/http"
+	"strings"
 
+	"onprem_release/internal/auth"
 	"onprem_release/internal/httpx"
+	"onprem_release/internal/model"
 	"onprem_release/internal/store"
 )
 
@@ -22,7 +25,48 @@ import (
 func AuthN(s *store.Store) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			httpx.NotImplemented(w, "task A4: AuthN")
+			// ambil token dari header Authorization
+			header := r.Header.Get("Authorization")
+			if !strings.HasPrefix(header, "Bearer ") {
+				httpx.Error(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+			token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+			if token == "" {
+				httpx.Error(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+
+			// cek tanda tangan dan masa berlaku token
+			claims, err := auth.ValidateToken(token)
+			if err != nil {
+				httpx.Error(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+
+			// pastikan user masih ada di database
+			ctx := r.Context()
+			user, err := s.GetUserByID(ctx, claims.UserID)
+			if err != nil || user == nil {
+				httpx.Error(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+
+			// role diambil dari database, bukan dari token
+			ctx = model.ContextWithUser(ctx, model.UserContext{
+				ID:       user.ID,
+				Username: user.Username,
+				Role:     user.Role,
+			})
+
+			// isi info audit setelah user terverifikasi
+			if info := model.AuditInfoFromContext(ctx); info != nil {
+				id := user.ID
+				info.UserID = &id
+				info.Username = user.Username
+			}
+
+			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 }
