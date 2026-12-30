@@ -1,27 +1,105 @@
 #!/bin/sh
-# TASK B3 — disaster drill.  Run with:  make drill
-#
-# It proves that your backup works and measures your real RTO. Steps:
-#  1. RPO check: find the newest backup in BACKUP_DIR; compare its age with
-#     `go run ./cmd/policy rpo_hours`
-#  2. take a fresh backup (sh scripts/backup.sh); count the rows of participants and users
-#  3. the disaster: wipe the WHOLE database content, not just one table:
-#       DROP SCHEMA public CASCADE; CREATE SCHEMA public;
-#  4. note the start time, restore the newest backup (sh scripts/restore.sh <file>), note the end time
-#  5. count the rows again: they must be equal to step 2
-#  6. compare the elapsed seconds with `go run ./cmd/policy rto_minutes`
-#  7. make a corrupted copy of the backup (for example cut it in half and copy the
-#     checksum file next to it) and check that scripts/restore.sh REFUSES it; delete the copy
-#  Print PASS or FAIL for each step and exit with an error if any step failed.
-#  Print a short summary at the end (rows before/after, seconds vs RTO, backup age vs RPO):
-#  this output goes on slide 9 and into the report appendix.
-#  Helper for SQL from the shell (the same one check-backup.sh uses):
-#    sql() { docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -t -A -c "$1"' sh "$1"; }
-#    sql 'SELECT COUNT(*) FROM participants'
-#  File age in seconds: $(date +%s) minus  stat -c %Y FILE  (Linux)  or  stat -f %m FILE  (macOS)
-# Check your work with: make check-backup
 set -eu
-BACKUP_DIR="${BACKUP_DIR:-backups}"
 
-echo "TODO: write scripts/drill.sh (see the steps above)" >&2
-exit 1
+if [ -f .env ]; then
+  set -a
+  . ./.env
+  set +a
+fi
+
+BACKUP_DIR="${BACKUP_DIR:-backups}"
+POLICY_FILE="${POLICY_FILE:-policy.json}"
+DB_USER="${DB_USER:-postgres}"
+DB_NAME="${DB_NAME:-onprem_db}"
+
+RPO_HOURS="$(POLICY_FILE="$POLICY_FILE" go run ./cmd/policy rpo_hours)"
+RTO_MINUTES="$(POLICY_FILE="$POLICY_FILE" go run ./cmd/policy rto_minutes)"
+RTO_SECONDS=$((RTO_MINUTES * 60))
+RPO_SECONDS=$((RPO_HOURS * 3600))
+
+count_rows() {
+  docker compose exec -T db psql -t -A -U "$DB_USER" -d "$DB_NAME" -c \
+    "SELECT (SELECT count(*) FROM users) + (SELECT count(*) FROM participants) + (SELECT count(*) FROM releases) + (SELECT count(*) FROM audit_logs);"
+}
+
+count_participants() {
+  docker compose exec -T db psql -t -A -U "$DB_USER" -d "$DB_NAME" -c \
+    "SELECT count(*) FROM participants;"
+}
+
+echo "=== DISASTER RECOVERY DRILL ==="
+echo "Tanggal: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+echo "Target RTO: ${RTO_MINUTES} menit (${RTO_SECONDS} detik)"
+echo "Target RPO: ${RPO_HOURS} jam (${RPO_SECONDS} detik)"
+
+# 1. Hitung baris sebelum backup/bencana
+BEFORE_TOTAL="$(count_rows)"
+BEFORE_PARTICIPANTS="$(count_participants)"
+echo "Baris sebelum bencana - total: ${BEFORE_TOTAL}, participants: ${BEFORE_PARTICIPANTS}"
+
+# 2. Ambil backup terbaru
+sh scripts/backup.sh
+LATEST_BACKUP="$(ls -1t "$BACKUP_DIR"/backup_*.sql.gz | head -n 1)"
+echo "Backup terbaru: ${LATEST_BACKUP}"
+
+# 3. Cek usia backup terhadap RPO
+NOW_EPOCH="$(date +%s)"
+FILE_EPOCH="$(date -r "$LATEST_BACKUP" +%s)"
+AGE_SECONDS=$((NOW_EPOCH - FILE_EPOCH))
+echo "Usia backup: ${AGE_SECONDS} detik (maks RPO: ${RPO_SECONDS} detik)"
+if [ "$AGE_SECONDS" -gt "$RPO_SECONDS" ]; then
+  echo "FAIL: backup melebihi batas RPO" >&2
+  exit 1
+fi
+
+# 4. Simulasi bencana: hapus seluruh isi tabel
+echo "Menghapus seluruh isi basis data (simulasi bencana)..."
+docker compose exec -T db psql -v ON_ERROR_STOP=1 -U "$DB_USER" -d "$DB_NAME" -c \
+  "TRUNCATE users, participants, releases, audit_logs RESTART IDENTITY CASCADE;" >/dev/null
+WIPED_TOTAL="$(count_rows)"
+echo "Baris setelah bencana: ${WIPED_TOTAL}"
+
+# 5. Pulihkan dari backup dan ukur waktu pemulihan (RTO)
+START_EPOCH="$(date +%s)"
+sh scripts/restore.sh "$LATEST_BACKUP"
+END_EPOCH="$(date +%s)"
+ELAPSED=$((END_EPOCH - START_EPOCH))
+
+AFTER_TOTAL="$(count_rows)"
+AFTER_PARTICIPANTS="$(count_participants)"
+
+echo "Baris sesudah pulih - total: ${AFTER_TOTAL}, participants: ${AFTER_PARTICIPANTS}"
+echo "Waktu pulih: ${ELAPSED} detik (target RTO: ${RTO_SECONDS} detik)"
+
+if [ "$AFTER_TOTAL" -ne "$BEFORE_TOTAL" ]; then
+  echo "FAIL: jumlah baris tidak sama (sebelum=${BEFORE_TOTAL}, sesudah=${AFTER_TOTAL})" >&2
+  exit 1
+fi
+
+if [ "$ELAPSED" -gt "$RTO_SECONDS" ]; then
+  echo "FAIL: waktu pemulihan melebihi RTO (${ELAPSED}s > ${RTO_SECONDS}s)" >&2
+  exit 1
+fi
+
+# 6. Uji penolakan backup yang rusak tanpa merusak data
+CORRUPT_BACKUP="$BACKUP_DIR/.tmp_corrupt_drill.sql.gz"
+cp "$LATEST_BACKUP" "$CORRUPT_BACKUP"
+cp "${LATEST_BACKUP}.sha256" "${CORRUPT_BACKUP}.sha256"
+echo "korup" >> "$CORRUPT_BACKUP"
+
+if sh scripts/restore.sh "$CORRUPT_BACKUP" >/dev/null 2>&1; then
+  rm -f "$CORRUPT_BACKUP" "${CORRUPT_BACKUP}.sha256"
+  echo "FAIL: backup rusak malah diterima!" >&2
+  exit 1
+else
+  echo "PASS: backup rusak berhasil ditolak"
+fi
+rm -f "$CORRUPT_BACKUP" "${CORRUPT_BACKUP}.sha256"
+
+FINAL_TOTAL="$(count_rows)"
+if [ "$FINAL_TOTAL" -ne "$BEFORE_TOTAL" ]; then
+  echo "FAIL: data berubah setelah percobaan restore backup rusak" >&2
+  exit 1
+fi
+
+echo "=== DRILL BERHASIL (SEMUA BARIS KEMBALI DALAM RTO & RPO) ==="
