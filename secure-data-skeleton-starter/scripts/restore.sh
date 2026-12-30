@@ -28,17 +28,32 @@ if [ ! -f "$CHECKSUM_FILE" ]; then
   exit 1
 fi
 
-# 1. Verifikasi checksum SHA-256 (fail closed sebelum menyentuh DB)
-BACKUP_DIR_PATH="$(dirname "$BACKUP_FILE")"
-EXPECTED_SUM="$(awk '{print $1}' "$CHECKSUM_FILE")"
-ACTUAL_SUM="$(sha256sum "$BACKUP_FILE" | awk '{print $1}')"
+hash_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    echo "ERROR: sha256sum atau shasum tidak ditemukan" >&2
+    return 1
+  fi
+}
 
-if [ -z "$EXPECTED_SUM" ] || [ "$EXPECTED_SUM" != "$ACTUAL_SUM" ]; then
+EXPECTED_SUM="$(tr -d '\r' < "$CHECKSUM_FILE" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
+ACTUAL_SUM="$(hash_sha256 "$BACKUP_FILE" | tr '[:upper:]' '[:lower:]')"
+
+case "$EXPECTED_SUM" in
+  ''|*[!0-9a-f]*)
+    echo "ERROR: format checksum tidak valid di $CHECKSUM_FILE" >&2
+    exit 1
+    ;;
+esac
+
+if [ "$EXPECTED_SUM" != "$ACTUAL_SUM" ]; then
   echo "ERROR: checksum tidak cocok! Backup rusak atau dimodifikasi. Restore dibatalkan." >&2
   exit 1
 fi
 
-# 2. Verifikasi integritas arsip gzip sebelum menyentuh DB
 if ! gzip -t "$BACKUP_FILE" 2>/dev/null; then
   echo "ERROR: file gzip rusak! Restore dibatalkan." >&2
   exit 1
@@ -46,7 +61,6 @@ fi
 
 echo "Checksum dan integritas gzip valid. Memulihkan ke database $DB_NAME..."
 
-# 3. Restore ke PostgreSQL
 gunzip -c "$BACKUP_FILE" | docker compose exec -T db psql -v ON_ERROR_STOP=1 -U "$DB_USER" -d "$DB_NAME" >/dev/null
 
 echo "Restore selesai dari: $BACKUP_FILE"
