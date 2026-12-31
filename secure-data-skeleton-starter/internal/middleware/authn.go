@@ -3,8 +3,11 @@ package middleware
 
 import (
 	"net/http"
+	"strings"
 
+	"onprem_release/internal/auth"
 	"onprem_release/internal/httpx"
+	"onprem_release/internal/model"
 	"onprem_release/internal/store"
 )
 
@@ -22,7 +25,44 @@ import (
 func AuthN(s *store.Store) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			httpx.NotImplemented(w, "task A4: AuthN")
+			header := r.Header.Get("Authorization")
+			if !strings.HasPrefix(header, "Bearer ") {
+				httpx.Error(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+			token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+			if token == "" || strings.Count(token, ".") != 2 || strings.ContainsAny(token, " \t\r\n") {
+				httpx.Error(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+
+			claims, err := auth.ValidateToken(token)
+			if err != nil || claims == nil || s == nil {
+				httpx.Error(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+
+			ctx := r.Context()
+			user, err := s.GetUserByID(ctx, claims.UserID)
+			if err != nil || user == nil {
+				httpx.Error(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+
+			// Role is always loaded from the database rather than trusted from JWT claims.
+			ctx = model.ContextWithUser(ctx, model.UserContext{
+				ID:       user.ID,
+				Username: user.Username,
+				Role:     user.Role,
+			})
+
+			if info := model.AuditInfoFromContext(ctx); info != nil {
+				id := user.ID
+				info.UserID = &id
+				info.Username = user.Username
+			}
+
+			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 }
