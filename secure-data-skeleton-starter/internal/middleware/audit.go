@@ -1,11 +1,56 @@
 package middleware
 
 import (
+	"context"
+	"log"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"onprem_release/internal/httpx"
+	"onprem_release/internal/model"
 	"onprem_release/internal/store"
 )
+
+const maxAuditUsernameLen = 50
+
+var sensitiveQueryKeys = map[string]struct{}{
+	"password":      {},
+	"passwd":        {},
+	"token":         {},
+	"access_token":  {},
+	"secret":        {},
+	"authorization": {},
+}
+
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
+}
+
+func sanitizeQuery(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	vals, err := url.ParseQuery(raw)
+	if err != nil {
+		return raw
+	}
+	redacted := false
+	for k := range vals {
+		if _, isSensitive := sensitiveQueryKeys[strings.ToLower(k)]; isSensitive {
+			vals.Set(k, "[REDACTED]")
+			redacted = true
+		}
+	}
+	if !redacted {
+		return raw
+	}
+	return vals.Encode()
+}
 
 // TASK A6 — accounting.
 //
@@ -24,7 +69,25 @@ import (
 func Audit(s *store.Store) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			httpx.NotImplemented(w, "task A6: Audit")
+			info := &model.AuditInfo{}
+			ctx := model.ContextWithAuditInfo(r.Context(), info)
+			rec := httpx.NewStatusRecorder(w)
+
+			next.ServeHTTP(rec, r.WithContext(ctx))
+
+			entry := model.AuditLog{
+				UserID:     info.UserID,
+				Username:   truncateRunes(info.Username, maxAuditUsernameLen),
+				Method:     r.Method,
+				Path:       r.URL.Path,
+				Query:      sanitizeQuery(r.URL.RawQuery),
+				StatusCode: rec.Status,
+				IPAddress:  httpx.ClientIP(r),
+				UserAgent:  r.UserAgent(),
+			}
+			if err := s.InsertAuditLog(context.WithoutCancel(ctx), entry); err != nil {
+				log.Printf("audit log write failed: %v", err)
+			}
 		})
 	}
 }
