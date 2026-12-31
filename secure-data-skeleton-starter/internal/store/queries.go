@@ -39,7 +39,11 @@ func (s *Store) AllParticipants(ctx context.Context) ([]model.Participant, error
 // status_code, ip_address, user_agent (id and timestamp are filled in automatically).
 // An empty username must be stored as NULL (hint: NULLIF($n, ”)).
 func (s *Store) InsertAuditLog(ctx context.Context, l model.AuditLog) error {
-	return todo.ErrNotImplemented
+	_, err := s.DB.Exec(ctx,
+		`INSERT INTO audit_logs (user_id, username, method, path, query, status_code, ip_address, user_agent)
+		 VALUES ($1, NULLIF($2, ''), $3, $4, $5, $6, $7, $8)`,
+		l.UserID, l.Username, l.Method, l.Path, l.Query, l.StatusCode, l.IPAddress, l.UserAgent)
+	return err
 }
 
 // TASK S5 — save a release and return its new id.
