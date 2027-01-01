@@ -87,7 +87,7 @@ func Anonymize(rows []model.Participant, rp policy.ReleasePolicy, k, l int) ([]R
 		ageRange, gender, postalPrefix, occupationGroup string
 	}
 
-	// Langkah 1 dan 2: generalisasi, lalu kelompokkan.
+	// generalisasi dan mengelompokan.
 	groups := map[groupKey][]Released{}
 	for _, p := range rows {
 		r := Released{
@@ -101,11 +101,11 @@ func Anonymize(rows []model.Participant, rp policy.ReleasePolicy, k, l int) ([]R
 		groups[key] = append(groups[key], r)
 	}
 
-	// Langkah 3: buang seluruh grup yang gagal k-anonymity atau l-diversity.
-	out := []Released{} // tidak boleh nil
+	// Memuang seluruh grup yang gagal k-anonymity atau l-diversity.
+	out := []Released{}
 	report := Report{KTarget: k, LTarget: l, RowsIn: len(rows)}
 	for _, group := range groups {
-		conditions := map[string]bool{} // dipakai sebagai set
+		conditions := map[string]bool{}
 		for _, r := range group {
 			conditions[r.HealthCondition] = true
 		}
@@ -115,7 +115,7 @@ func Anonymize(rows []model.Participant, rp policy.ReleasePolicy, k, l int) ([]R
 			continue
 		}
 
-		// Langkah 4: catat nilai terkecil di antara grup yang lolos.
+		// Mencatat nilai terkecil di antara grup yang lolos
 		if report.GroupsKept == 0 || len(group) < report.KAchieved {
 			report.KAchieved = len(group)
 		}
@@ -132,7 +132,7 @@ func Anonymize(rows []model.Participant, rp policy.ReleasePolicy, k, l int) ([]R
 		report.SuppressedPct = math.Round(pct*10) / 10 // 1 angka desimal
 	}
 
-	// Langkah 5: urutan iterasi map di Go acak, jadi hasilnya diurutkan.
+	// Mengurutkan iterasi map di Go acak
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i], out[j]
 		if a.AgeRange != b.AgeRange {
